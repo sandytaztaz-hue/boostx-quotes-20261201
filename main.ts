@@ -1,20 +1,26 @@
+// Boost make.fun's newest posts on X — validation entrypoint.
+// Reads POSTS.json next to this file, validates the post list, and writes
+// a deterministic validation.json. No time, no randomness, no environment
+// values appear anywhere in the output: the same POSTS.json always yields
+// byte-identical output.
+
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
+const repoDir = dirname(fileURLToPath(import.meta.url));
+const postsPath = join(repoDir, "POSTS.json");
 
 function fail(message: string): never {
   console.error(`error: ${message}`);
   process.exit(1);
 }
 
-const repoDir = dirname(fileURLToPath(import.meta.url));
-const postsPath = join(repoDir, "POSTS.json");
-
 let raw: string;
 try {
   raw = readFileSync(postsPath, "utf8");
 } catch {
-  fail(`could not read POSTS.json at ${postsPath}`);
+  fail("POSTS.json not found");
 }
 
 let data: unknown;
@@ -24,52 +30,55 @@ try {
   fail("POSTS.json is not valid JSON");
 }
 
-if (typeof data !== "object" || data === null || !("posts" in data)) {
-  fail('POSTS.json must be a JSON object with a "posts" key');
+if (typeof data !== "object" || data === null || Array.isArray(data)) {
+  fail("POSTS.json must be a JSON object");
 }
 
-const posts = (data as { posts: unknown }).posts;
+const posts = (data as Record<string, unknown>).posts;
 if (!Array.isArray(posts)) {
-  fail('"posts" must be a list of X post URLs');
+  fail('"posts" must be a list');
 }
+
 if (posts.length < 1 || posts.length > 4) {
-  fail(`expected between 1 and 4 posts, found ${posts.length}`);
+  fail(`expected 1 to 4 posts, got ${posts.length}`);
 }
 
 const pattern = /^https:\/\/x\.com\/([^/]+)\/status\/(\d+)$/;
-let account: string | null = null;
+const accounts = new Set<string>();
 const seen = new Set<string>();
-for (const entry of posts) {
-  if (typeof entry !== "string") {
-    fail("every post entry must be a string URL");
+
+for (const post of posts) {
+  if (typeof post !== "string") {
+    fail("every post must be a string");
   }
-  if (seen.has(entry)) {
-    fail(`duplicate post URL listed twice: ${entry}`);
+  const match = pattern.exec(post);
+  if (match === null) {
+    fail(`invalid post URL: ${post}`);
   }
-  seen.add(entry);
-  const match = pattern.exec(entry);
-  if (!match) {
-    fail(`not a valid X status URL (expected https://x.com/<handle>/status/<digits>): ${entry}`);
+  accounts.add(match[1]);
+  if (seen.has(post)) {
+    fail(`duplicate post URL: ${post}`);
   }
-  const handle = match[1];
-  if (account === null) {
-    account = handle;
-  } else if (handle !== account) {
-    fail(`all posts must share one account, found ${handle} and ${account}`);
-  }
+  seen.add(post);
 }
 
-const outputDir = process.env.OUTPUT_DIR || join(process.cwd(), "output");
-mkdirSync(outputDir, { recursive: true });
+if (accounts.size !== 1) {
+  fail("all posts must be from the same account");
+}
 
-const report = {
+const account = [...accounts][0];
+
+const validation = {
   ok: true,
   count: posts.length,
   posts,
   account,
   platform: "x",
-  checked_at: new Date().toISOString(),
 };
-writeFileSync(join(outputDir, "validation.json"), JSON.stringify(report, null, 2) + "\n");
 
-console.log(`Validated ${posts.length} quote posts from @${account}.`);
+const outDir =
+  process.env.OUTPUT_DIR || join(process.cwd(), "output");
+mkdirSync(outDir, { recursive: true });
+writeFileSync(join(outDir, "validation.json"), JSON.stringify(validation, null, 2) + "\n", "utf8");
+
+console.log(`Validated ${posts.length} post(s) from @${account} on X.`);
