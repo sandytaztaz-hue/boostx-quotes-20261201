@@ -1,65 +1,75 @@
-// main.ts — entrypoint for the boost-x-daily-20261201-0600 entry.
-//
-// Reads POSTS.json from this repository's root, checks it holds a list of
-// one to four of our own X post addresses, and copies the file byte-for-byte
-// into the output directory (MAKEFUN_OUTPUT_DIR, or ./output when unset).
-// Exits 0 silently on success and 1 with an error message on failure.
-// Node 22, standard library only; no network access.
-
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const postsPath = join(repoRoot, "POSTS.json");
-const outDir = process.env.MAKEFUN_OUTPUT_DIR || join(repoRoot, "output");
-const outPath = join(outDir, "POSTS.json");
-
-// An X post address: https://x.com/<handle>/status/<digits>.
-// The twitter.com spelling of the same address is accepted as well, as is
-// the /i/web/status/<digits> form X's web client copies.
-const postAddress =
-  /^https:\/\/(www\.|mobile\.)?(x\.com|twitter\.com)\/([A-Za-z0-9_]+\/status\/[0-9]+|i\/web\/status\/[0-9]+)$/;
-
 function fail(message: string): never {
-  console.error(`main.ts: ${message}`);
+  console.error(`error: ${message}`);
   process.exit(1);
 }
 
-let raw: Buffer;
+const repoDir = dirname(fileURLToPath(import.meta.url));
+const postsPath = join(repoDir, "POSTS.json");
+
+let raw: string;
 try {
-  raw = readFileSync(postsPath);
+  raw = readFileSync(postsPath, "utf8");
 } catch {
-  fail(`cannot read ${postsPath}`);
+  fail(`could not read POSTS.json at ${postsPath}`);
 }
 
-let parsed: unknown;
+let data: unknown;
 try {
-  parsed = JSON.parse(raw.toString("utf8"));
+  data = JSON.parse(raw);
 } catch {
   fail("POSTS.json is not valid JSON");
 }
 
-if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-  fail('POSTS.json must be a JSON object with a "posts" array');
+if (typeof data !== "object" || data === null || !("posts" in data)) {
+  fail('POSTS.json must be a JSON object with a "posts" key');
 }
 
-const posts = (parsed as Record<string, unknown>).posts;
+const posts = (data as { posts: unknown }).posts;
 if (!Array.isArray(posts)) {
-  fail('POSTS.json must be a JSON object with a "posts" array');
+  fail('"posts" must be a list of X post URLs');
 }
 if (posts.length < 1 || posts.length > 4) {
-  fail(`"posts" must name 1 to 4 posts, got ${posts.length}`);
+  fail(`expected between 1 and 4 posts, found ${posts.length}`);
 }
+
+const pattern = /^https:\/\/x\.com\/([^/]+)\/status\/(\d+)$/;
+let account: string | null = null;
+const seen = new Set<string>();
 for (const entry of posts) {
-  if (typeof entry !== "string" || !postAddress.test(entry)) {
-    fail(`not an X post address: ${String(entry)}`);
+  if (typeof entry !== "string") {
+    fail("every post entry must be a string URL");
+  }
+  if (seen.has(entry)) {
+    fail(`duplicate post URL listed twice: ${entry}`);
+  }
+  seen.add(entry);
+  const match = pattern.exec(entry);
+  if (!match) {
+    fail(`not a valid X status URL (expected https://x.com/<handle>/status/<digits>): ${entry}`);
+  }
+  const handle = match[1];
+  if (account === null) {
+    account = handle;
+  } else if (handle !== account) {
+    fail(`all posts must share one account, found ${handle} and ${account}`);
   }
 }
 
-try {
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(outPath, raw);
-} catch {
-  fail(`cannot write ${outPath}`);
-}
+const outputDir = process.env.OUTPUT_DIR || join(process.cwd(), "output");
+mkdirSync(outputDir, { recursive: true });
+
+const report = {
+  ok: true,
+  count: posts.length,
+  posts,
+  account,
+  platform: "x",
+  checked_at: new Date().toISOString(),
+};
+writeFileSync(join(outputDir, "validation.json"), JSON.stringify(report, null, 2) + "\n");
+
+console.log(`Validated ${posts.length} quote posts from @${account}.`);
